@@ -27,6 +27,7 @@ Import by name, not as a namespace -- the notebook reads `Tobit.from_frame(...)`
 
 Run `python klw.py` to execute the self-tests.
 """
+import json
 import os
 from dataclasses import dataclass, field
 
@@ -520,6 +521,11 @@ CCP_BASIS = ["const", "log_assets", "log_assets^2", "log_assets^3", "equity_a", 
              "realest_a", "unemp", "house", "senate", "trend", "house*log_assets",
              "npf_a*log_assets", "equity_a*log_assets", "house*npf_a"]
 
+# The paper's two specifications: the non-monetary-cost index x_tilde, and the monetary cost.
+PAPER_SPEC    = ["const", "log_assets", "log_assets^2", "npf_a", "roa", "realest_a",
+                 "house", "senate"]
+MC_SPEC_PAPER = ["const", "log_assets", "equity_a", "npf_a", "realest_a"]
+
 # The three fixed counterfactual scenarios (identical across datasets).
 SCENARIOS = ["no_political", "myopic", "npl_stress"]
 _POLITICAL_TOKENS = ("house", "senate")     # terms treated as "political" in `no_political`
@@ -682,6 +688,47 @@ class Result:
 
     def cost_fn(self):
         return make_cost_fn(self.cost_coef, self.theta, self.spec)
+
+
+def reference_model(name="replication", data_dir=None, beta=0.9582):
+    """A fitted `Result` for one simulated panel, ready to hand to `counterfactual`.
+
+    Re-solving the model needs all four of its primitives at once, so this assembles them:
+
+        cost_coef   OLS of `estimated_cost` on MC_SPEC_PAPER over the resolved banks
+        trans       one AR(1) per financial state variable plus one for aggregate
+                    unemployment, each stored as (const, rho, innovation variance).
+                    The variance is not optional -- the solver draws next states from it.
+        sigma,theta the published values for this panel, read from refcheck.json
+
+    This is plumbing, not estimation: it exists so a counterfactual can be demonstrated in
+    one line.  Estimating sigma and theta from scratch is what the notebook's second stage does.
+    """
+    d = _data_dir(data_dir)
+    panel = load_sim_data(name, d)
+
+    resolved = panel[panel.failed == 1].dropna(subset=["estimated_cost"])
+    b, *_ = np.linalg.lstsq(build_design(resolved, MC_SPEC_PAPER),
+                            resolved.estimated_cost.values, rcond=None)
+    cost_coef = dict(zip(MC_SPEC_PAPER, b))
+
+    srt, trans = panel.sort_values(["rssd_id", "yearq"]), {}
+    for v in FIN_VARS:
+        lag = srt.groupby("rssd_id")[v].shift(1)
+        m = lag.notna().values
+        X = np.column_stack([np.ones(m.sum()), lag.values[m]])
+        c, *_ = np.linalg.lstsq(X, srt[v].values[m], rcond=None)
+        trans[v] = (c[0], c[1], float((srt[v].values[m] - X @ c).var()))
+    u = panel.groupby("yearq")["unemp"].mean().sort_index().values
+    Xu = np.column_stack([np.ones(len(u) - 1), u[:-1]])
+    bu, *_ = np.linalg.lstsq(Xu, u[1:], rcond=None)
+    trans["unemp"] = (bu[0], bu[1], float((u[1:] - Xu @ bu).var()))
+
+    with open(os.path.join(d, "refcheck.json")) as fh:
+        ref = json.load(fh)["structural"]
+
+    return Result(beta=beta, sigma=ref["sigma"], theta=ref["theta"], cost_coef=cost_coef,
+                  trans=trans, spec=list(PAPER_SPEC), data=panel)
 
 
 # ---- the CCP fixed point ----
