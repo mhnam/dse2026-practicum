@@ -49,22 +49,86 @@ from statsmodels.sandbox.regression.gmm import LinearIVGMM
 
 _MARKER = "replication.parquet"
 
+# Where the panels are published.  klw.py itself is fetched from `{GITHUB_RAW}/src/` by the
+# notebook's setup cell; the data files live under `{GITHUB_RAW}/data/`.
+GITHUB_RAW = ("https://raw.githubusercontent.com/mhnam/dse2026-practicum/main/"
+              "practicum1-bank-closure")
+
+# What the notebook actually opens.  The S-panels are the Kaggle assignment, not this notebook,
+# so they are not downloaded by default -- pass them to `download_data` if you want them.
+_BUNDLE = ("replication.parquet", "replication_real.parquet", "refcheck.json",
+           "klw_first_stage.npz", "dataforparam_KLW.csv")
+
 DATA_DIR = None          # set by find_data_dir(); the loaders below default to it
 
 
-def find_data_dir(root=None, marker=_MARKER, levels=4):
+def _kaggle_find(marker):
+    """The directory under /kaggle/input holding `marker`, or None.
+
+    Kaggle mounts attached data through symlinked directories, which `os.walk` does NOT
+    descend into by default -- a competition can sit at /kaggle/input/competitions/<slug>/
+    and be invisible to a plain walk.  So the shallow paths are globbed explicitly first
+    (glob resolves symlinks), and only then is a followlinks walk used as a catch-all.
+    """
+    import glob
+    for pat in ("/kaggle/input/*/", "/kaggle/input/*/*/", "/kaggle/input/*/*/*/"):
+        for d in sorted(glob.glob(pat)):
+            if os.path.isfile(os.path.join(d, marker)):
+                return d.rstrip("/")
+    for r, _, files in os.walk("/kaggle/input", followlinks=True):
+        if marker in files:
+            return r
+    return None
+
+
+def _kaggle_tree(limit=40):
+    """What is actually mounted under /kaggle/input -- for the not-found message."""
+    import glob
+    if not os.path.isdir("/kaggle/input"):
+        return "  (no /kaggle/input on this machine)"
+    seen = sorted(glob.glob("/kaggle/input/*") + glob.glob("/kaggle/input/*/*")
+                  + glob.glob("/kaggle/input/*/*/*"))
+    if not seen:
+        return "  (nothing is attached)"
+    out = "\n".join("  " + s for s in seen[:limit])
+    return out + ("\n  ..." if len(seen) > limit else "")
+
+
+def download_data(dest=None, files=_BUNDLE):
+    """Fetch the practicum's panels from GitHub into `dest`, and remember the directory.
+
+    The fallback when no bundle is attached.  On Kaggle that means Internet must be ON
+    (Notebook options -> Internet).  Files already downloaded are not fetched again, so
+    re-running the setup cell is cheap.  About 20 MB in total.
+    """
+    global DATA_DIR
+    import urllib.request
+    if dest is None:
+        base = "/kaggle/working" if os.path.isdir("/kaggle/working") else os.getcwd()
+        dest = os.path.join(base, "data")
+    os.makedirs(dest, exist_ok=True)
+    for f in files:
+        path = os.path.join(dest, f)
+        if not os.path.exists(path):
+            urllib.request.urlretrieve(f"{GITHUB_RAW}/data/{f}", path)
+    DATA_DIR = dest
+    return dest
+
+
+def find_data_dir(root=None, marker=_MARKER, levels=4, download=False):
     """Locate the practicum's `data/` folder and remember it for the loaders.
 
     Searches /kaggle/input first when running on Kaggle, then `data/` at `root` and up to
     `levels` parents (the answer key sits two levels below the practicum root).  `root`
-    defaults to $DSE2026_ROOT or the working directory.
+    defaults to $DSE2026_ROOT or the working directory.  With `download=True`, a bundle that
+    is nowhere to be found is fetched from GitHub instead of raising.
     """
     global DATA_DIR
     if os.path.isdir("/kaggle/input"):
-        for r, _, files in os.walk("/kaggle/input"):
-            if marker in files:
-                DATA_DIR = r
-                return r
+        hit = _kaggle_find(marker)
+        if hit:
+            DATA_DIR = hit
+            return hit
     here = root or os.environ.get("DSE2026_ROOT") or os.getcwd()
     for _ in range(levels):
         cand = os.path.join(here, "data")
@@ -72,9 +136,13 @@ def find_data_dir(root=None, marker=_MARKER, levels=4):
             DATA_DIR = cand
             return cand
         here = os.path.dirname(here)
+    if download:
+        return download_data()
     raise FileNotFoundError(
         f"could not find the practicum's data/ folder (looked for {marker} under "
-        "/kaggle/input, then in data/ at or above $DSE2026_ROOT or the working directory)")
+        "/kaggle/input, then in data/ at or above $DSE2026_ROOT or the working directory).\n"
+        "Pass download=True to fetch the panels from GitHub instead.\n"
+        f"What is attached under /kaggle/input:\n{_kaggle_tree()}")
 
 
 def _data_dir(data_dir=None):
