@@ -57,7 +57,8 @@ GITHUB_RAW = ("https://raw.githubusercontent.com/mhnam/dse2026-practicum/main/"
 # What the notebook actually opens.  The S-panels are the Kaggle assignment, not this notebook,
 # so they are not downloaded by default -- pass them to `download_data` if you want them.
 _BUNDLE = ("replication.parquet", "replication_real.parquet", "refcheck.json",
-           "klw_first_stage.npz", "dataforparam_KLW.csv")
+           "klw_first_stage.npz", "dataforparam_KLW.csv",
+           'set_S1.parquet', 'set_S2.parquet', 'set_S3.parquet')
 
 DATA_DIR = None          # set by find_data_dir(); the loaders below default to it
 
